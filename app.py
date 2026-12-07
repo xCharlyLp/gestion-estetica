@@ -358,14 +358,13 @@ if not ok_conn:
     st.warning("Esta versión guarda todo en **Google Sheets** para que no se pierda ningún dato al usarla desde el celular.")
     st.error(err_msg)
     st.markdown("""
-    **Pasos rápidos para conectarla:**
+**Pasos rápidos para conectarla:**
 1. Creá una planilla en **Google Sheets** y copiá su ID (la parte larga de la URL entre `/d/` y `/edit`).
 2. Creá una *Service Account* en **Google Cloud Console**, activá *Google Sheets API* y *Google Drive API*, descargá su archivo JSON y compartí la planilla con el correo `client_email` de ese JSON (como **Editor**).
 3. En **Streamlit Cloud** -> *App settings* -> *Secrets*, cargá `[gcp_service_account]` y `[sheets]` con tu `spreadsheet_id`.
-    """)
+""")
     st.stop()
 
 pct_andrea = get_porcentaje_andrea()
 
-st.markdown("### 💅 Gestión de Estética")
-st.caption(f"Comisión Andrea configurada: **{int(pct_andrea*100)}%** | Dueña: **{int((1-pct_andrea
+st.markdown("###
