@@ -144,9 +144,12 @@ def _rows_to_records(values, headers):
 
 def _cargar_cache(cache_key, ws_title, headers):
     if cache_key not in st.session_state:
-        vals = _leer_tabla_raw(_sheet_key(), ws_title)
-        st.session_state[cache_key] = _rows_to_records(vals, headers)
-    return st.session_state[cache_key]
+        try:
+            vals = _leer_tabla_raw(_sheet_key(), ws_title)
+            st.session_state[cache_key] = _rows_to_records(vals, headers)
+        except Exception:
+            return []
+    return st.session_state.get(cache_key, [])
 
 
 def load_servicios():
@@ -186,113 +189,152 @@ def get_porcentaje_andrea():
 
 def set_porcentaje_andrea(nuevo_pct_decimal):
     sh = get_spreadsheet()
-    vals = sh.values_get("'config'!A:B").get("values", [])
-    for idx, r in enumerate(vals[1:], start=2):
-        if r and str(r[0]).strip() == "porcentaje_andrea":
-            sh.values_update(
-                f"'config'!B{idx}",
+    if sh is None:
+        return False, "Sin conexion con Google Sheets."
+    try:
+        vals = sh.values_get("'config'!A:B").get("values", [])
+        for idx, r in enumerate(vals[1:], start=2):
+            if r and str(r[0]).strip() == "porcentaje_andrea":
+                sh.values_update(
+                    f"'config'!B{idx}",
+                    params={"valueInputOption": "USER_ENTERED"},
+                    body={"values": [[float(nuevo_pct_decimal)]]},
+                )
+                break
+        else:
+            sh.values_append(
+                "'config'!A:B",
                 params={"valueInputOption": "USER_ENTERED"},
-                body={"values": [[float(nuevo_pct_decimal)]]},
+                body={"values": [["porcentaje_andrea", float(nuevo_pct_decimal)]]},
             )
-            break
-    else:
-        sh.values_append(
-            "'config'!A:B",
-            params={"valueInputOption": "USER_ENTERED"},
-            body={"values": [["porcentaje_andrea", float(nuevo_pct_decimal)]]},
-        )
-    st.session_state.pop("cache_config", None)
-    _leer_tabla_raw.clear()
+        st.session_state.pop("cache_config", None)
+        _leer_tabla_raw.clear()
+        return True, None
+    except Exception as e:
+        return False, f"No se pudo guardar el porcentaje: {e}"
 
 
 def insertar_turno(fecha_str, hora_str, clienta, profesional, servicio, monto, comision_andrea, neto_duena, medio_pago, estado):
     sh = get_spreadsheet()
-    df = load_turnos()
-    next_id = int(df["id"].max()) + 1 if not df.empty else 1
-    nueva_fila = [
-        next_id, fecha_str, hora_str, clienta, profesional,
-        servicio, float(monto), float(comision_andrea), float(neto_duena),
-        medio_pago, estado,
-    ]
-    sh.values_append("'turnos'!A:K", params={"valueInputOption": "USER_ENTERED"}, body={"values": [nueva_fila]})
-    st.session_state.setdefault("cache_turnos", []).append(dict(zip(TURNOS_HEADERS, nueva_fila)))
-    _leer_tabla_raw.clear()
+    if sh is None:
+        return False, "Sin conexion con Google Sheets."
+    try:
+        df = load_turnos()
+        next_id = int(df["id"].max()) + 1 if not df.empty else 1
+        nueva_fila = [
+            next_id, fecha_str, hora_str, clienta, profesional,
+            servicio, float(monto), float(comision_andrea), float(neto_duena),
+            medio_pago, estado,
+        ]
+        sh.values_append("'turnos'!A:K", params={"valueInputOption": "USER_ENTERED"}, body={"values": [nueva_fila]})
+        if not isinstance(st.session_state.get("cache_turnos"), list):
+            st.session_state["cache_turnos"] = []
+        st.session_state["cache_turnos"].append(dict(zip(TURNOS_HEADERS, nueva_fila)))
+        _leer_tabla_raw.clear()
+        return True, None
+    except Exception as e:
+        return False, f"No se pudo guardar el registro: {e}"
 
 
 def actualizar_turno_estado(turno_id, nuevo_estado, comision_andrea, neto_duena):
     sh = get_spreadsheet()
-    vals = sh.values_get("'turnos'!A:A").get("values", [])
-    for idx, r in enumerate(vals[1:], start=2):
-        if r and str(r[0]).strip() == str(turno_id):
-            sh.values_update(
-                f"'turnos'!H{idx}:K{idx}",
-                params={"valueInputOption": "USER_ENTERED"},
-                body={"values": [[float(comision_andrea), float(neto_duena), None, nuevo_estado]]},
-            )
-            for item in st.session_state.get("cache_turnos", []):
-                if str(item.get("id")) == str(turno_id):
-                    item["comision_andrea"] = float(comision_andrea)
-                    item["neto_duena"] = float(neto_duena)
-                    item["estado"] = nuevo_estado
-            _leer_tabla_raw.clear()
-            return
+    if sh is None:
+        return False, "Sin conexion con Google Sheets."
+    try:
+        vals = sh.values_get("'turnos'!A:A").get("values", [])
+        for idx, r in enumerate(vals[1:], start=2):
+            if r and str(r[0]).strip() == str(turno_id).strip():
+                sh.values_update(
+                    f"'turnos'!H{idx}:K{idx}",
+                    params={"valueInputOption": "USER_ENTERED"},
+                    body={"values": [[float(comision_andrea), float(neto_duena), None, nuevo_estado]]},
+                )
+                for item in st.session_state.get("cache_turnos", []):
+                    if str(item.get("id")).strip() == str(turno_id).strip():
+                        item["comision_andrea"] = float(comision_andrea)
+                        item["neto_duena"] = float(neto_duena)
+                        item["estado"] = nuevo_estado
+                _leer_tabla_raw.clear()
+                return True, None
+        return False, "No se encontro el turno en la planilla."
+    except Exception as e:
+        return False, f"No se pudo actualizar el estado: {e}"
 
 
 def borrar_turno(turno_id):
     sh = get_spreadsheet()
-    turnos_gid = _get_sheet_ids(_sheet_key()).get("turnos")
-    vals = sh.values_get("'turnos'!A:A").get("values", [])
-    for idx, r in enumerate(vals[1:], start=2):
-        if r and str(r[0]).strip() == str(turno_id):
-            if turnos_gid is not None:
-                sh.batch_update(
-                    {
-                        "requests": [
+    if sh is None:
+        return False, "Sin conexion con Google Sheets."
+    try:
+        turnos_gid = _get_sheet_ids(_sheet_key()).get("turnos")
+        vals = sh.values_get("'turnos'!A:A").get("values", [])
+        for idx, r in enumerate(vals[1:], start=2):
+            if r and str(r[0]).strip() == str(turno_id).strip():
+                try:
+                    if turnos_gid is not None:
+                        sh.batch_update(
                             {
-                                "deleteDimension": {
-                                    "range": {
-                                        "sheetId": turnos_gid,
-                                        "dimension": "ROWS",
-                                        "startIndex": idx - 1,
-                                        "endIndex": idx,
+                                "requests": [
+                                    {
+                                        "deleteDimension": {
+                                            "range": {
+                                                "sheetId": turnos_gid,
+                                                "dimension": "ROWS",
+                                                "startIndex": idx - 1,
+                                                "endIndex": idx,
+                                            }
+                                        }
                                     }
-                                }
+                                ]
                             }
-                        ]
-                    }
-                )
-            else:
-                sh.worksheet("turnos").delete_rows(idx)
-            st.session_state["cache_turnos"] = [
-                item for item in st.session_state.get("cache_turnos", [])
-                if str(item.get("id")) != str(turno_id)
-            ]
-            _leer_tabla_raw.clear()
-            return
+                        )
+                    else:
+                        sh.worksheet("turnos").delete_rows(idx)
+                except Exception:
+                    _get_sheet_ids.clear()
+                    sh.worksheet("turnos").delete_rows(idx)
+
+                st.session_state["cache_turnos"] = [
+                    item for item in st.session_state.get("cache_turnos", [])
+                    if str(item.get("id")).strip() != str(turno_id).strip()
+                ]
+                _leer_tabla_raw.clear()
+                return True, None
+        return False, "El turno ya no figuraba en la planilla."
+    except Exception as e:
+        st.session_state.pop("cache_turnos", None)
+        _leer_tabla_raw.clear()
+        return False, f"No se pudo borrar el turno: {e}"
 
 
 def upsert_servicio(nombre, categoria, precio):
     sh = get_spreadsheet()
-    df = load_servicios()
-    vals = sh.values_get("'servicios'!A:D").get("values", [])
-    nombre_clean = nombre.strip()
-    for idx, r in enumerate(vals[1:], start=2):
-        if len(r) >= 2 and str(r[1]).strip().lower() == nombre_clean.lower():
-            sh.values_update(
-                f"'servicios'!C{idx}:D{idx}",
+    if sh is None:
+        return False, "Sin conexion con Google Sheets."
+    try:
+        df = load_servicios()
+        vals = sh.values_get("'servicios'!A:D").get("values", [])
+        nombre_clean = nombre.strip()
+        for idx, r in enumerate(vals[1:], start=2):
+            if len(r) >= 2 and str(r[1]).strip().lower() == nombre_clean.lower():
+                sh.values_update(
+                    f"'servicios'!C{idx}:D{idx}",
+                    params={"valueInputOption": "USER_ENTERED"},
+                    body={"values": [[categoria, float(precio)]]},
+                )
+                break
+        else:
+            next_id = int(df["id"].max()) + 1 if not df.empty else 1
+            sh.values_append(
+                "'servicios'!A:D",
                 params={"valueInputOption": "USER_ENTERED"},
-                body={"values": [[categoria, float(precio)]]},
+                body={"values": [[next_id, nombre_clean, categoria, float(precio)]]},
             )
-            break
-    else:
-        next_id = int(df["id"].max()) + 1 if not df.empty else 1
-        sh.values_append(
-            "'servicios'!A:D",
-            params={"valueInputOption": "USER_ENTERED"},
-            body={"values": [[next_id, nombre_clean, categoria, float(precio)]]},
-        )
-    st.session_state.pop("cache_servicios", None)
-    _leer_tabla_raw.clear()
+        st.session_state.pop("cache_servicios", None)
+        _leer_tabla_raw.clear()
+        return True, None
+    except Exception as e:
+        return False, f"No se pudo guardar el servicio: {e}"
 
 
 def calcular_reparto(profesional, monto, estado, pct_andrea):
@@ -315,7 +357,7 @@ try:
     pct_andrea = get_porcentaje_andrea()
 except Exception as e:
     st.error(f"Error al leer configuracion: {e}")
-    st.stop()
+    pct_andrea = 0.40
 
 st.caption(f"Comision Andrea: **{int(pct_andrea * 100)}%** | Duena: **{int((1 - pct_andrea) * 100)}%**")
 
@@ -359,7 +401,7 @@ with tab1:
         if st.button("GUARDAR REGISTRO", type="primary"):
             nombre_cli = clienta.strip() if clienta.strip() else "Clienta"
             _, andrea_calc, duena_calc = calcular_reparto(profesional, precio_final, estado_inicial, pct_andrea)
-            insertar_turno(
+            ok_ins, err_ins = insertar_turno(
                 fecha_sel.strftime("%Y-%m-%d"),
                 hora_sel.strip(),
                 nombre_cli,
@@ -371,8 +413,11 @@ with tab1:
                 medio_pago,
                 estado_inicial,
             )
-            st.success(f"Guardado: {nombre_cli} — {servicio_sel} ({estado_inicial})")
-            st.rerun()
+            if ok_ins:
+                st.success(f"Guardado: {nombre_cli} — {servicio_sel} ({estado_inicial})")
+                st.rerun()
+            else:
+                st.error(err_ins)
 
 with tab2:
     st.subheader("Movimientos y Turnos")
@@ -416,16 +461,25 @@ with tab2:
                 with b1:
                     if est != "Finalizado" and st.button("Finalizar", key=f"fin_{row['id']}"):
                         _, a_c, d_c = calcular_reparto(row["profesional"], row["monto"], "Finalizado", pct_andrea)
-                        actualizar_turno_estado(row["id"], "Finalizado", a_c, d_c)
-                        st.rerun()
+                        ok_act, err_act = actualizar_turno_estado(row["id"], "Finalizado", a_c, d_c)
+                        if ok_act:
+                            st.rerun()
+                        else:
+                            st.error(err_act)
                 with b2:
                     if est != "Cancelado" and st.button("Cancelar", key=f"can_{row['id']}"):
-                        actualizar_turno_estado(row["id"], "Cancelado", 0.0, 0.0)
-                        st.rerun()
+                        ok_act, err_act = actualizar_turno_estado(row["id"], "Cancelado", 0.0, 0.0)
+                        if ok_act:
+                            st.rerun()
+                        else:
+                            st.error(err_act)
                 with b3:
                     if st.button("Borrar", key=f"del_{row['id']}"):
-                        borrar_turno(row["id"])
-                        st.rerun()
+                        ok_del, err_del = borrar_turno(row["id"])
+                        if ok_del:
+                            st.rerun()
+                        else:
+                            st.error(err_del)
 
 with tab3:
     st.subheader("Cierre de Caja y Comisiones")
@@ -470,15 +524,18 @@ with tab3:
         st.dataframe(res_prof, hide_index=True, width="stretch")
 
     if not df_filt.empty:
-        buffer = io.BytesIO()
-        with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
-            df_filt.to_excel(writer, index=False, sheet_name="Registros")
-        st.download_button(
-            label="Descargar reporte en Excel",
-            data=buffer.getvalue(),
-            file_name=f"Caja_Estetica_{date.today().strftime('%Y-%m-%d')}.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        )
+        try:
+            buffer = io.BytesIO()
+            with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
+                df_filt.to_excel(writer, index=False, sheet_name="Registros")
+            st.download_button(
+                label="Descargar reporte en Excel",
+                data=buffer.getvalue(),
+                file_name=f"Caja_Estetica_{date.today().strftime('%Y-%m-%d')}.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+        except Exception as e:
+            st.warning(f"No se pudo generar el Excel en este momento: {e}")
 
 with tab4:
     st.subheader("Porcentaje de Comision")
@@ -490,9 +547,12 @@ with tab4:
         step=5,
     )
     if st.button("Guardar porcentaje"):
-        set_porcentaje_andrea(nuevo_pct / 100.0)
-        st.success(f"Porcentaje actualizado al {nuevo_pct}%.")
-        st.rerun()
+        ok_pct, err_pct = set_porcentaje_andrea(nuevo_pct / 100.0)
+        if ok_pct:
+            st.success(f"Porcentaje actualizado al {nuevo_pct}%.")
+            st.rerun()
+        else:
+            st.error(err_pct)
 
     st.divider()
     st.subheader("Agregar o actualizar servicio")
@@ -501,9 +561,12 @@ with tab4:
         cat_s = st.selectbox("Categoria", ["Manos", "Pies", "Pestanas", "Cejas", "Combos"])
         pre_s = st.number_input("Precio ($)", min_value=0.0, value=15000.0, step=500.0)
         if st.form_submit_button("Guardar / Actualizar Precio") and nom_s.strip():
-            upsert_servicio(nom_s, cat_s, pre_s)
-            st.success(f"Servicio '{nom_s}' guardado a ${pre_s:,.0f}.")
-            st.rerun()
+            ok_srv, err_srv = upsert_servicio(nom_s, cat_s, pre_s)
+            if ok_srv:
+                st.success(f"Servicio '{nom_s}' guardado a ${pre_s:,.0f}.")
+                st.rerun()
+            else:
+                st.error(err_srv)
 
     df_s = load_servicios()
     if not df_s.empty:
