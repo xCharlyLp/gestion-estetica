@@ -2,7 +2,6 @@ import streamlit as st
 import pandas as pd
 from datetime import datetime, date
 import io
-import json
 import gspread
 from google.oauth2.service_account import Credentials
 
@@ -115,27 +114,37 @@ def get_spreadsheet():
     return client.open_by_key(sheet_id)
 
 
-def _get_or_create_ws(sh, title, headers):
+def _get_ws(sh, title, headers, crear_si_falta=False):
     try:
-        ws = sh.worksheet(title)
+        return sh.worksheet(title)
     except gspread.WorksheetNotFound:
+        if not crear_si_falta:
+            return None
         ws = sh.add_worksheet(title=title, rows=500, cols=max(10, len(headers) + 2))
-    rows = ws.get_all_values()
-    if not rows:
         ws.append_row(headers)
-    elif rows[0] != headers:
-        ws.update(f"A1:{chr(64 + len(headers))}1", [headers])
-    return ws
+        return ws
 
-@st.cache_data
-def init_sheets():
+
+@st.cache_data(ttl=120, show_spinner=False)
+def _leer_records_cacheados(sheet_key: str, ws_title: str, headers: tuple):
+    sh = get_spreadsheet()
+    if sh is None:
+        return []
+    ws = _get_ws(sh, ws_title, list(headers), crear_si_falta=False)
+    if ws is None:
+        return []
+    return ws.get_all_records()
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def init_sheets(sheet_key: str):
     sh = get_spreadsheet()
     if sh is None:
         return False, "Falta configurar Secrets en Streamlit Cloud (gcp_service_account y sheets.spreadsheet_id)."
 
-    ws_serv = _get_or_create_ws(sh, "servicios", SERVICIOS_HEADERS)
-    ws_turn = _get_or_create_ws(sh, "turnos", TURNOS_HEADERS)
-    ws_cfg = _get_or_create_ws(sh, "config", CONFIG_HEADERS)
+    ws_serv = _get_ws(sh, "servicios", SERVICIOS_HEADERS, crear_si_falta=True)
+    ws_turn = _get_ws(sh, "turnos", TURNOS_HEADERS, crear_si_falta=True)
+    ws_cfg = _get_ws(sh, "config", CONFIG_HEADERS, crear_si_falta=True)
 
     cfg_rows = ws_cfg.get_all_records()
     claves = {str(r.get("clave", "")).strip() for r in cfg_rows}
@@ -149,13 +158,21 @@ def init_sheets():
     return True, None
 
 
+def _sheet_key():
+    try:
+        return str(st.secrets["sheets"]["spreadsheet_id"])
+    except Exception:
+        return ""
+
+
 def load_servicios():
-    sh = get_spreadsheet()
-    ws = _get_or_create_ws(sh, "servicios", SERVICIOS_HEADERS)
-    records = ws.get_all_records()
+    records = _leer_records_cacheados(_sheet_key(), "servicios", tuple(SERVICIOS_HEADERS))
     if not records:
         return pd.DataFrame(columns=SERVICIOS_HEADERS)
     df = pd.DataFrame(records)
+    for col in SERVICIOS_HEADERS:
+        if col not in df.columns:
+            df[col] = ""
     df["id"] = pd.to_numeric(df["id"], errors="coerce").fillna(0).astype(int)
     df["precio"] = pd.to_numeric(df["precio"], errors="coerce").fillna(0.0).astype(float)
     df["nombre"] = df["nombre"].astype(str).str.strip()
@@ -164,12 +181,13 @@ def load_servicios():
 
 
 def load_turnos():
-    sh = get_spreadsheet()
-    ws = _get_or_create_ws(sh, "turnos", TURNOS_HEADERS)
-    records = ws.get_all_records()
+    records = _leer_records_cacheados(_sheet_key(), "turnos", tuple(TURNOS_HEADERS))
     if not records:
         return pd.DataFrame(columns=TURNOS_HEADERS)
     df = pd.DataFrame(records)
+    for col in TURNOS_HEADERS:
+        if col not in df.columns:
+            df[col] = ""
     df["id"] = pd.to_numeric(df["id"], errors="coerce").fillna(0).astype(int)
     for col in ["monto", "comision_andrea", "neto_duena"]:
         df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0.0).astype(float)
@@ -179,9 +197,7 @@ def load_turnos():
 
 
 def get_porcentaje_andrea():
-    sh = get_spreadsheet()
-    ws = _get_or_create_ws(sh, "config", CONFIG_HEADERS)
-    records = ws.get_all_records()
+    records = _leer_records_cacheados(_sheet_key(), "config", tuple(CONFIG_HEADERS))
     for r in records:
         if str(r.get("clave", "")).strip() == "porcentaje_andrea":
             try:
@@ -193,18 +209,20 @@ def get_porcentaje_andrea():
 
 def set_porcentaje_andrea(nuevo_pct_decimal):
     sh = get_spreadsheet()
-    ws = _get_or_create_ws(sh, "config", CONFIG_HEADERS)
+    ws = _get_ws(sh, "config", CONFIG_HEADERS, crear_si_falta=True)
     rows = ws.get_all_values()
     for idx, r in enumerate(rows[1:], start=2):
         if len(r) >= 1 and str(r[0]).strip() == "porcentaje_andrea":
             ws.update_cell(idx, 2, float(nuevo_pct_decimal))
+            _leer_records_cacheados.clear()
             return
     ws.append_row(["porcentaje_andrea", float(nuevo_pct_decimal)])
+    _leer_records_cacheados.clear()
 
 
 def insertar_turno(fecha_str, hora_str, clienta, profesional, servicio, monto, comision_andrea, neto_duena, medio_pago, estado):
     sh = get_spreadsheet()
-    ws = _get_or_create_ws(sh, "turnos", TURNOS_HEADERS)
+    ws = _get_ws(sh, "turnos", TURNOS_HEADERS, crear_si_falta=True)
     df = load_turnos()
     next_id = int(df["id"].max()) + 1 if not df.empty else 1
     ws.append_row([
@@ -220,33 +238,36 @@ def insertar_turno(fecha_str, hora_str, clienta, profesional, servicio, monto, c
         medio_pago,
         estado
     ], value_input_option="USER_ENTERED")
+    _leer_records_cacheados.clear()
 
 
 def actualizar_turno_estado(turno_id, nuevo_estado, comision_andrea, neto_duena):
     sh = get_spreadsheet()
-    ws = _get_or_create_ws(sh, "turnos", TURNOS_HEADERS)
+    ws = _get_ws(sh, "turnos", TURNOS_HEADERS, crear_si_falta=True)
     rows = ws.get_all_values()
     for idx, r in enumerate(rows[1:], start=2):
         if len(r) >= 1 and str(r[0]).strip() == str(turno_id):
             ws.update_cell(idx, 8, float(comision_andrea))
             ws.update_cell(idx, 9, float(neto_duena))
             ws.update_cell(idx, 11, nuevo_estado)
+            _leer_records_cacheados.clear()
             return
 
 
 def borrar_turno(turno_id):
     sh = get_spreadsheet()
-    ws = _get_or_create_ws(sh, "turnos", TURNOS_HEADERS)
+    ws = _get_ws(sh, "turnos", TURNOS_HEADERS, crear_si_falta=True)
     rows = ws.get_all_values()
     for idx, r in enumerate(rows[1:], start=2):
         if len(r) >= 1 and str(r[0]).strip() == str(turno_id):
             ws.delete_rows(idx)
+            _leer_records_cacheados.clear()
             return
 
 
 def upsert_servicio(nombre, categoria, precio):
     sh = get_spreadsheet()
-    ws = _get_or_create_ws(sh, "servicios", SERVICIOS_HEADERS)
+    ws = _get_ws(sh, "servicios", SERVICIOS_HEADERS, crear_si_falta=True)
     df = load_servicios()
     rows = ws.get_all_values()
     nombre_clean = nombre.strip()
@@ -254,9 +275,11 @@ def upsert_servicio(nombre, categoria, precio):
         if len(r) >= 2 and str(r[1]).strip().lower() == nombre_clean.lower():
             ws.update_cell(idx, 3, categoria)
             ws.update_cell(idx, 4, float(precio))
+            _leer_records_cacheados.clear()
             return
     next_id = int(df["id"].max()) + 1 if not df.empty else 1
     ws.append_row([next_id, nombre_clean, categoria, float(precio)], value_input_option="USER_ENTERED")
+    _leer_records_cacheados.clear()
 
 
 def calcular_reparto(profesional, monto, estado, pct_andrea):
@@ -271,16 +294,16 @@ def calcular_reparto(profesional, monto, estado, pct_andrea):
     return monto, andrea, duena
 
 
-ok_conn, err_msg = init_sheets()
+ok_conn, err_msg = init_sheets(_sheet_key())
 if not ok_conn:
     st.markdown("### 💅 Gestión de Estética")
     st.warning("Esta versión guarda todo en **Google Sheets** para que no se pierda ningún dato al usarla desde el celular.")
     st.error(err_msg)
     st.markdown("""
     **Pasos rápidos para conectarla:**
-    1. Creá una planilla en **Google Sheets** y copiá su ID (la parte larga de la URL entre `/d/` y `/edit`).
-    2. Creá una *Service Account* en **Google Cloud Console**, activá *Google Sheets API* y *Google Drive API*, descargá su archivo JSON y compartí la planilla con el correo `client_email` de ese JSON (como **Editor**).
-    3. En **Streamlit Cloud** -> *App settings* -> *Secrets*, cargá `[gcp_service_account]` y `[sheets]` con tu `spreadsheet_id`.
+1. Creá una planilla en **Google Sheets** y copiá su ID (la parte larga de la URL entre `/d/` y `/edit`).
+2. Creá una *Service Account* en **Google Cloud Console**, activá *Google Sheets API* y *Google Drive API*, descargá su archivo JSON y compartí la planilla con el correo `client_email` de ese JSON (como **Editor**).
+3. En **Streamlit Cloud** -> *App settings* -> *Secrets*, cargá `[gcp_service_account]` y `[sheets]` con tu `spreadsheet_id`.
     """)
     st.stop()
 
@@ -461,7 +484,7 @@ with tab3:
         st.markdown("**Por Medio de Pago (Finalizados)**")
         res_pago = df_fin.groupby("medio_pago", as_index=False)["monto"].sum()
         res_pago.columns = ["Medio de Pago", "Total ($)"]
-        st.dataframe(res_pago, hide_index=True, use_container_width=True)
+        st.dataframe(res_pago, hide_index=True, width="stretch")
 
         st.markdown("**Por Profesional (Finalizados)**")
         res_prof = df_fin.groupby("profesional", as_index=False).agg(
@@ -470,7 +493,7 @@ with tab3:
             Andrea=("comision_andrea", "sum"),
             Duena=("neto_duena", "sum")
         )
-        st.dataframe(res_prof, hide_index=True, use_container_width=True)
+        st.dataframe(res_prof, hide_index=True, width="stretch")
 
     if not df_filt.empty:
         buffer = io.BytesIO()
@@ -518,4 +541,4 @@ with tab4:
         df_s_view = df_s.sort_values(["categoria", "nombre"])[["nombre", "categoria", "precio"]].rename(
             columns={"nombre": "Servicio", "categoria": "Categoría", "precio": "Precio"}
         )
-        st.dataframe(df_s_view, hide_index=True, use_container_width=True)
+        st.dataframe(df_s_view, hide_index=True, width="stretch")
