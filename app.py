@@ -384,7 +384,7 @@ with tab1:
             hora_sel = st.text_input("Hora (opcional)", value="" if es_cobro_rapido else "10:00", placeholder="Ej: 15:30")
 
         clienta = st.text_input("Nombre de la clienta", placeholder="Ej: Laura (o dejar como Clienta)")
-        profesional = st.radio("Quien atiende?", ["Duena", "Andrea"], horizontal=True)
+        profesional = st.radio("Quien atiende?", ["Dueña", "Andrea"], horizontal=True)
 
         opciones_serv = dict(zip(df_serv["nombre"], df_serv["precio"]))
         servicio_sel = st.selectbox("Servicio realizado", list(opciones_serv.keys()))
@@ -558,7 +558,7 @@ with tab4:
     st.subheader("Agregar o actualizar servicio")
     with st.form("form_servicio"):
         nom_s = st.text_input("Nombre del servicio", placeholder="Ej: Soft Gel con diseno")
-        cat_s = st.selectbox("Categoria", ["Manos", "Pies", "Pestanas", "Cejas", "Combos"])
+        cat_s = st.selectbox("Categoria", ["Manos", "Pies", "Pestanas", "Cejas", "Combos", "Corporal"])
         pre_s = st.number_input("Precio ($)", min_value=0.0, value=15000.0, step=500.0)
         if st.form_submit_button("Guardar / Actualizar Precio") and nom_s.strip():
             ok_srv, err_srv = upsert_servicio(nom_s, cat_s, pre_s)
