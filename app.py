@@ -5,15 +5,13 @@ import io
 import gspread
 from google.oauth2.service_account import Credentials
 
-# Configuración de página optimizada para celular
 st.set_page_config(
-    page_title="Gestión Estética",
-    page_icon="💅",
+    page_title="Gestion Estetica",
+    page_icon="G",
     layout="centered",
     initial_sidebar_state="collapsed"
 )
 
-# Estilos CSS para botones grandes, tarjetas con colores de estado y vista móvil limpia
 st.markdown("""
 <style>
     .block-container {
@@ -81,15 +79,15 @@ SCOPES = [
 SERVICIOS_INICIALES = [
     [1, "Esmaltado Semipermanente Manos", "Manos", 15000.0],
     [2, "Kapping Gel", "Manos", 18000.0],
-    [3, "Uñas Esculpidas (Soft Gel / Acrílico)", "Manos", 24000.0],
+    [3, "Unas Esculpidas (Soft Gel / Acrilico)", "Manos", 24000.0],
     [4, "Service / Mantenimiento Esculpidas", "Manos", 19000.0],
     [5, "Retiro de Semipermanente / Kapping", "Manos", 7000.0],
     [6, "Belleza de Pies Tradicional", "Pies", 14000.0],
     [7, "Belleza de Pies + Semipermanente", "Pies", 20000.0],
     [8, "Combo Manos + Pies Semipermanente", "Combos", 32000.0],
-    [9, "Lifting de Pestañas + Tinte", "Pestañas", 22000.0],
-    [10, "Extensiones de Pestañas Clásicas", "Pestañas", 28000.0],
-    [11, "Extensiones Volumen Ruso / Tecnológico", "Pestañas", 34000.0],
+    [9, "Lifting de Pestanas + Tinte", "Pestanas", 22000.0],
+    [10, "Extensiones de Pestanas Clasicas", "Pestanas", 28000.0],
+    [11, "Extensiones Volumen Ruso / Tecnologico", "Pestanas", 34000.0],
     [12, "Perfilado y Laminado de Cejas", "Cejas", 16000.0],
 ]
 
@@ -165,6 +163,8 @@ def init_sheets(sheet_key: str):
         _ensure_ws(sh, "servicios", SERVICIOS_HEADERS)
         _ensure_ws(sh, "turnos", TURNOS_HEADERS)
         _ensure_ws(sh, "config", CONFIG_HEADERS)
+    except Exception as e:
+        return False, f"Error al conectar con Google Sheets: {e}"
 
     return True, None
 
@@ -352,19 +352,243 @@ def calcular_reparto(profesional, monto, estado, pct_andrea):
     return monto, andrea, duena
 
 
+st.markdown("### Gestion de Estetica")
+
 ok_conn, err_msg = init_sheets(_sheet_key())
 if not ok_conn:
-    st.markdown("### 💅 Gestión de Estética")
-    st.warning("Esta versión guarda todo en **Google Sheets** para que no se pierda ningún dato al usarla desde el celular.")
+    st.warning("Esta version guarda todo en **Google Sheets** para que no se pierda ningun dato al usarla desde el celular.")
     st.error(err_msg)
     st.markdown("""
-**Pasos rápidos para conectarla:**
-1. Creá una planilla en **Google Sheets** y copiá su ID (la parte larga de la URL entre `/d/` y `/edit`).
-2. Creá una *Service Account* en **Google Cloud Console**, activá *Google Sheets API* y *Google Drive API*, descargá su archivo JSON y compartí la planilla con el correo `client_email` de ese JSON (como **Editor**).
-3. En **Streamlit Cloud** -> *App settings* -> *Secrets*, cargá `[gcp_service_account]` y `[sheets]` con tu `spreadsheet_id`.
+**Pasos rapidos para conectarla:**
+1. Crea una planilla en **Google Sheets** y copia su ID (la parte larga de la URL entre `/d/` y `/edit`).
+2. Crea una *Service Account* en **Google Cloud Console**, activa *Google Sheets API* y *Google Drive API*, descarga su archivo JSON y comparti la planilla con el correo `client_email` de ese JSON (como **Editor**).
+3. En **Streamlit Cloud** -> *App settings* -> *Secrets*, carga `[gcp_service_account]` y `[sheets]` con tu `spreadsheet_id`.
 """)
     st.stop()
 
-pct_andrea = get_porcentaje_andrea()
+try:
+    pct_andrea = get_porcentaje_andrea()
+except Exception as e:
+    st.error(f"Error al leer configuracion de Google Sheets: {e}")
+    st.stop()
 
-st.markdown("### Gestion de Estetica")
+st.caption(f"Comision Andrea configurada: **{int(pct_andrea*100)}%** | Duena: **{int((1-pct_andrea)*100)}%** · Guardado en Google Sheets")
+
+tab1, tab2, tab3, tab4 = st.tabs([
+    "Cargar",
+    "Turnos y Caja",
+    "Resumen",
+    "Servicios"
+])
+
+with tab1:
+    df_serv = load_servicios()
+
+    if df_serv.empty:
+        st.warning("Agrega al menos un servicio en la pestana 'Servicios'.")
+    else:
+        df_serv = df_serv.sort_values(["categoria", "nombre"])
+        st.subheader("Nuevo registro")
+        modo = st.radio(
+            "Tipo de atencion:",
+            ["Cobro rapido (Sin turno / Ya atendida)", "Agendar turno (Reservado)"],
+            horizontal=True
+        )
+        es_cobro_rapido = modo.startswith("Cobro rapido")
+
+        col_f, col_h = st.columns(2)
+        with col_f:
+            fecha_sel = st.date_input("Fecha", value=date.today(), format="DD/MM/YYYY")
+        with col_h:
+            hora_sel = st.text_input("Hora (opcional)", value="" if es_cobro_rapido else "10:00", placeholder="Ej: 15:30")
+
+        clienta = st.text_input("Nombre de la clienta", placeholder="Ej: Laura (o dejar como Clienta)")
+        profesional = st.radio("Quien atiende?", ["Duena", "Andrea"], horizontal=True)
+
+        opciones_serv = dict(zip(df_serv["nombre"], df_serv["precio"]))
+        servicio_sel = st.selectbox("Servicio realizado", list(opciones_serv.keys()))
+        precio_sugerido = float(opciones_serv[servicio_sel])
+
+        precio_final = st.number_input(
+            "Monto ($)",
+            min_value=0.0,
+            value=precio_sugerido,
+            step=500.0
+        )
+
+        medio_pago = st.selectbox("Medio de pago", ["Efectivo", "Transferencia", "Mercado Pago"])
+        estado_inicial = "Finalizado" if es_cobro_rapido else "Reservado"
+
+        if profesional == "Andrea":
+            est_andrea = precio_final * pct_andrea
+            st.info(f"Si se finaliza: **${est_andrea:,.0f}** para Andrea ({int(pct_andrea*100)}%) y **${precio_final - est_andrea:,.0f}** para Duena.")
+        else:
+            st.info(f"Si se finaliza: **${precio_final:,.0f}** completos para Duena.")
+
+        if st.button("GUARDAR REGISTRO", type="primary"):
+            nombre_cli = clienta.strip() if clienta.strip() else "Clienta"
+            monto_calc, andrea_calc, duena_calc = calcular_reparto(
+                profesional, precio_final, estado_inicial, pct_andrea
+            )
+            insertar_turno(
+                fecha_sel.strftime("%Y-%m-%d"),
+                hora_sel.strip(),
+                nombre_cli,
+                profesional,
+                servicio_sel,
+                precio_final,
+                andrea_calc,
+                duena_calc,
+                medio_pago,
+                estado_inicial
+            )
+            st.success(f"Guardado: {nombre_cli} — {servicio_sel} ({estado_inicial})")
+            st.rerun()
+
+with tab2:
+    st.subheader("Movimientos y Turnos")
+    filtro_fecha = st.radio("Ver:", ["Hoy", "Todos los dias"], horizontal=True)
+
+    df_turnos = load_turnos()
+    if not df_turnos.empty:
+        if filtro_fecha == "Hoy":
+            hoy_str = date.today().strftime("%Y-%m-%d")
+            df_turnos = df_turnos[df_turnos["fecha"] == hoy_str].sort_values("id", ascending=False)
+        else:
+            df_turnos = df_turnos.sort_values(["fecha", "id"], ascending=[False, False])
+
+    if df_turnos.empty:
+        st.info("No hay registros cargados para este filtro.")
+    else:
+        for _, row in df_turnos.iterrows():
+            est = row["estado"]
+            badge_class = (
+                "badge-finalizado" if est == "Finalizado"
+                else "badge-reservado" if est == "Reservado"
+                else "badge-cancelado"
+            )
+            try:
+                fecha_fmt = datetime.strptime(row["fecha"], "%Y-%m-%d").strftime("%d/%m")
+            except ValueError:
+                fecha_fmt = row["fecha"]
+            hora_txt = f" · {row['hora']}" if row["hora"] else ""
+
+            with st.container(border=True):
+                c1, c2 = st.columns([3, 1])
+                with c1:
+                    st.markdown(f"**{row['clienta']}** ({fecha_fmt}{hora_txt})")
+                    st.caption(f"{row['servicio']} | Atiende: **{row['profesional']}** | {row['medio_pago']}")
+                with c2:
+                    st.markdown(f"<div style='text-align:right'><span class='{badge_class}'>{est}</span></div>", unsafe_allow_html=True)
+                    st.markdown(f"<div style='text-align:right; font-weight:700; margin-top:4px;'>${row['monto']:,.0f}</div>", unsafe_allow_html=True)
+
+                if est == "Finalizado" and row["profesional"] == "Andrea":
+                    st.caption(f"Andrea ({int(pct_andrea*100)}%): **${row['comision_andrea']:,.0f}** | Duena: **${row['neto_duena']:,.0f}**")
+
+                b1, b2, b3 = st.columns(3)
+                with b1:
+                    if est != "Finalizado":
+                        if st.button("Finalizar", key=f"fin_{row['id']}"):
+                            _, a_c, d_c = calcular_reparto(row["profesional"], row["monto"], "Finalizado", pct_andrea)
+                            actualizar_turno_estado(row["id"], "Finalizado", a_c, d_c)
+                            st.rerun()
+                with b2:
+                    if est != "Cancelado":
+                        if st.button("Cancelar", key=f"can_{row['id']}"):
+                            actualizar_turno_estado(row["id"], "Cancelado", 0.0, 0.0)
+                            st.rerun()
+                with b3:
+                    if st.button("Borrar", key=f"del_{row['id']}"):
+                        borrar_turno(row["id"])
+                        st.rerun()
+
+with tab3:
+    st.subheader("Cierre de Caja y Comisiones")
+    periodo = st.selectbox("Periodo a consultar:", ["Hoy", "Mes actual", "Historico completo"])
+
+    df_all = load_turnos()
+
+    if not df_all.empty:
+        if periodo == "Hoy":
+            df_filt = df_all[df_all["fecha"] == date.today().strftime("%Y-%m-%d")]
+        elif periodo == "Mes actual":
+            mes_actual = date.today().strftime("%Y-%m")
+            df_filt = df_all[df_all["fecha"].str.startswith(mes_actual)]
+        else:
+            df_filt = df_all
+    else:
+        df_filt = df_all
+
+    df_fin = df_filt[df_filt["estado"] == "Finalizado"] if not df_filt.empty else pd.DataFrame()
+
+    tot_cobrado = df_fin["monto"].sum() if not df_fin.empty else 0.0
+    tot_andrea = df_fin["comision_andrea"].sum() if not df_fin.empty else 0.0
+    tot_duena = df_fin["neto_duena"].sum() if not df_fin.empty else 0.0
+
+    k1, k2, k3 = st.columns(3)
+    with k1:
+        st.markdown(f"<div class='kpi-card'><div class='kpi-label'>Total Caja</div><div class='kpi-value'>${tot_cobrado:,.0f}</div></div>", unsafe_allow_html=True)
+    with k2:
+        st.markdown(f"<div class='kpi-card'><div class='kpi-label'>Andrea ({int(pct_andrea*100)}%)</div><div class='kpi-value' style='color:#6B2D5C;'>${tot_andrea:,.0f}</div></div>", unsafe_allow_html=True)
+    with k3:
+        st.markdown(f"<div class='kpi-card'><div class='kpi-label'>Neto Duena</div><div class='kpi-value' style='color:#1E6B43;'>${tot_duena:,.0f}</div></div>", unsafe_allow_html=True)
+
+    if not df_fin.empty:
+        st.markdown("**Por Medio de Pago (Finalizados)**")
+        res_pago = df_fin.groupby("medio_pago", as_index=False)["monto"].sum()
+        res_pago.columns = ["Medio de Pago", "Total ($)"]
+        st.dataframe(res_pago, hide_index=True, width="stretch")
+
+        st.markdown("**Por Profesional (Finalizados)**")
+        res_prof = df_fin.groupby("profesional", as_index=False).agg(
+            Servicios=("id", "count"),
+            Generado=("monto", "sum"),
+            Andrea=("comision_andrea", "sum"),
+            Duena=("neto_duena", "sum")
+        )
+        st.dataframe(res_prof, hide_index=True, width="stretch")
+
+    if not df_filt.empty:
+        buffer = io.BytesIO()
+        with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
+            df_filt.to_excel(writer, index=False, sheet_name="Registros")
+        st.download_button(
+            label="Descargar reporte en Excel",
+            data=buffer.getvalue(),
+            file_name=f"Caja_Estetica_{date.today().strftime('%Y-%m-%d')}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        )
+
+with tab4:
+    st.subheader("Porcentaje de Comision")
+    nuevo_pct = st.number_input(
+        "Porcentaje para Andrea (%)",
+        min_value=0,
+        max_value=100,
+        value=int(pct_andrea * 100),
+        step=5
+    )
+    if st.button("Guardar porcentaje"):
+        set_porcentaje_andrea(nuevo_pct / 100.0)
+        st.success(f"Porcentaje actualizado al {nuevo_pct}%.")
+        st.rerun()
+
+    st.divider()
+    st.subheader("Agregar o actualizar servicio")
+    with st.form("form_servicio"):
+        nom_s = st.text_input("Nombre del servicio", placeholder="Ej: Soft Gel con diseno")
+        cat_s = st.selectbox("Categoria", ["Manos", "Pies", "Pestanas", "Cejas", "Combos"])
+        pre_s = st.number_input("Precio ($)", min_value=0.0, value=15000.0, step=500.0)
+        if st.form_submit_button("Guardar / Actualizar Precio"):
+            if nom_s.strip():
+                upsert_servicio(nom_s, cat_s, pre_s)
+                st.success(f"Servicio '{nom_s}' guardado a ${pre_s:,.0f}.")
+                st.rerun()
+
+    st.markdown("**Lista actual de precios**")
+    df_s = load_servicios()
+    if not df_s.empty:
+        df_s_view = df_s.sort_values(["categoria", "nombre"])[["nombre", "categoria", "precio"]].rename(
+            columns={"nombre": "Servicio", "categoria": "Categoria", "precio": "Precio"}
+        )
+        st.dataframe(df_s_view, hide_index=True, width="stretch")
