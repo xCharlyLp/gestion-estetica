@@ -127,7 +127,7 @@ def _get_or_create_ws(sh, title, headers):
         ws.update(f"A1:{chr(64 + len(headers))}1", [headers])
     return ws
 
-
+@st.cache_data
 def init_sheets():
     sh = get_spreadsheet()
     if sh is None:
