@@ -367,4 +367,4 @@ if not ok_conn:
 
 pct_andrea = get_porcentaje_andrea()
 
-st.markdown("###
+st.markdown("### Gestion de Estetica")
