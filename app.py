@@ -114,45 +114,53 @@ def get_spreadsheet():
     return client.open_by_key(sheet_id)
 
 
-def _get_ws(sh, title, headers, crear_si_falta=False):
+@st.cache_data(ttl=3600, show_spinner=False)
+def _get_sheet_ids(sheet_key: str):
+    sh = get_spreadsheet()
+    if sh is None:
+        return {}
+    meta = sh.fetch_sheet_metadata()
+    return {
+        s["properties"]["title"]: s["properties"]["sheetId"]
+        for s in meta.get("sheets", [])
+    }
+
+
+def _ensure_ws(sh, title, headers):
     try:
         return sh.worksheet(title)
     except gspread.WorksheetNotFound:
-        if not crear_si_falta:
-            return None
         ws = sh.add_worksheet(title=title, rows=500, cols=max(10, len(headers) + 2))
         ws.append_row(headers)
+        _get_sheet_ids.clear()
         return ws
 
 
-@st.cache_data(ttl=120, show_spinner=False)
-def _leer_records_cacheados(sheet_key: str, ws_title: str, headers: tuple):
+@st.cache_data(ttl=300, show_spinner=False)
+def _leer_tabla_raw(sheet_key: str, ws_title: str):
     sh = get_spreadsheet()
     if sh is None:
         return []
-    ws = _get_ws(sh, ws_title, list(headers), crear_si_falta=False)
-    if ws is None:
-        return []
-    return ws.get_all_records()
+    res = sh.values_get(f"'{ws_title}'!A:Z")
+    return res.get("values", [])
 
 
-@st.cache_data(ttl=120, show_spinner=False)
+@st.cache_data(ttl=3600, show_spinner=False)
 def init_sheets(sheet_key: str):
     sh = get_spreadsheet()
     if sh is None:
         return False, "Falta configurar Secrets en Streamlit Cloud (gcp_service_account y sheets.spreadsheet_id)."
 
-    ws_serv = _get_ws(sh, "servicios", SERVICIOS_HEADERS, crear_si_falta=True)
-    ws_turn = _get_ws(sh, "turnos", TURNOS_HEADERS, crear_si_falta=True)
-    ws_cfg = _get_ws(sh, "config", CONFIG_HEADERS, crear_si_falta=True)
+    ws_serv = _ensure_ws(sh, "servicios", SERVICIOS_HEADERS)
+    _ensure_ws(sh, "turnos", TURNOS_HEADERS)
+    ws_cfg = _ensure_ws(sh, "config", CONFIG_HEADERS)
 
-    cfg_rows = ws_cfg.get_all_records()
-    claves = {str(r.get("clave", "")).strip() for r in cfg_rows}
-    if "porcentaje_andrea" not in claves:
+    cfg_vals = sh.values_get("'config'!A:B").get("values", [])
+    if len(cfg_vals) <= 1:
         ws_cfg.append_row(["porcentaje_andrea", 0.40])
 
-    serv_rows = ws_serv.get_all_records()
-    if len(serv_rows) == 0:
+    serv_vals = sh.values_get("'servicios'!A:D").get("values", [])
+    if len(serv_vals) <= 1:
         ws_serv.append_rows(SERVICIOS_INICIALES, value_input_option="USER_ENTERED")
 
     return True, None
@@ -165,14 +173,24 @@ def _sheet_key():
         return ""
 
 
+def _rows_to_records(values, headers):
+    if not values or len(values) < 2:
+        return []
+    records = []
+    for row in values[1:]:
+        padded = row + [""] * (len(headers) - len(row))
+        records.append(dict(zip(headers, padded[:len(headers)])))
+    return records
+
+
 def load_servicios():
-    records = _leer_records_cacheados(_sheet_key(), "servicios", tuple(SERVICIOS_HEADERS))
+    if "cache_servicios" not in st.session_state:
+        vals = _leer_tabla_raw(_sheet_key(), "servicios")
+        st.session_state["cache_servicios"] = _rows_to_records(vals, SERVICIOS_HEADERS)
+    records = st.session_state["cache_servicios"]
     if not records:
         return pd.DataFrame(columns=SERVICIOS_HEADERS)
     df = pd.DataFrame(records)
-    for col in SERVICIOS_HEADERS:
-        if col not in df.columns:
-            df[col] = ""
     df["id"] = pd.to_numeric(df["id"], errors="coerce").fillna(0).astype(int)
     df["precio"] = pd.to_numeric(df["precio"], errors="coerce").fillna(0.0).astype(float)
     df["nombre"] = df["nombre"].astype(str).str.strip()
@@ -181,13 +199,13 @@ def load_servicios():
 
 
 def load_turnos():
-    records = _leer_records_cacheados(_sheet_key(), "turnos", tuple(TURNOS_HEADERS))
+    if "cache_turnos" not in st.session_state:
+        vals = _leer_tabla_raw(_sheet_key(), "turnos")
+        st.session_state["cache_turnos"] = _rows_to_records(vals, TURNOS_HEADERS)
+    records = st.session_state["cache_turnos"]
     if not records:
         return pd.DataFrame(columns=TURNOS_HEADERS)
     df = pd.DataFrame(records)
-    for col in TURNOS_HEADERS:
-        if col not in df.columns:
-            df[col] = ""
     df["id"] = pd.to_numeric(df["id"], errors="coerce").fillna(0).astype(int)
     for col in ["monto", "comision_andrea", "neto_duena"]:
         df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0.0).astype(float)
@@ -197,8 +215,10 @@ def load_turnos():
 
 
 def get_porcentaje_andrea():
-    records = _leer_records_cacheados(_sheet_key(), "config", tuple(CONFIG_HEADERS))
-    for r in records:
+    if "cache_config" not in st.session_state:
+        vals = _leer_tabla_raw(_sheet_key(), "config")
+        st.session_state["cache_config"] = _rows_to_records(vals, CONFIG_HEADERS)
+    for r in st.session_state["cache_config"]:
         if str(r.get("clave", "")).strip() == "porcentaje_andrea":
             try:
                 return float(r.get("valor", 0.40))
@@ -209,77 +229,112 @@ def get_porcentaje_andrea():
 
 def set_porcentaje_andrea(nuevo_pct_decimal):
     sh = get_spreadsheet()
-    ws = _get_ws(sh, "config", CONFIG_HEADERS, crear_si_falta=True)
-    rows = ws.get_all_values()
-    for idx, r in enumerate(rows[1:], start=2):
+    vals = sh.values_get("'config'!A:B").get("values", [])
+    for idx, r in enumerate(vals[1:], start=2):
         if len(r) >= 1 and str(r[0]).strip() == "porcentaje_andrea":
-            ws.update_cell(idx, 2, float(nuevo_pct_decimal))
-            _leer_records_cacheados.clear()
+            sh.values_update(
+                f"'config'!B{idx}",
+                params={"valueInputOption": "USER_ENTERED"},
+                body={"values": [[float(nuevo_pct_decimal)]]}
+            )
+            st.session_state.pop("cache_config", None)
+            _leer_tabla_raw.clear()
             return
-    ws.append_row(["porcentaje_andrea", float(nuevo_pct_decimal)])
-    _leer_records_cacheados.clear()
+    sh.values_append(
+        "'config'!A:B",
+        params={"valueInputOption": "USER_ENTERED"},
+        body={"values": [["porcentaje_andrea", float(nuevo_pct_decimal)]]}
+    )
+    st.session_state.pop("cache_config", None)
+    _leer_tabla_raw.clear()
 
 
 def insertar_turno(fecha_str, hora_str, clienta, profesional, servicio, monto, comision_andrea, neto_duena, medio_pago, estado):
     sh = get_spreadsheet()
-    ws = _get_ws(sh, "turnos", TURNOS_HEADERS, crear_si_falta=True)
     df = load_turnos()
     next_id = int(df["id"].max()) + 1 if not df.empty else 1
-    ws.append_row([
-        next_id,
-        fecha_str,
-        hora_str,
-        clienta,
-        profesional,
-        servicio,
-        float(monto),
-        float(comision_andrea),
-        float(neto_duena),
-        medio_pago,
-        estado
-    ], value_input_option="USER_ENTERED")
-    _leer_records_cacheados.clear()
+    nueva_fila = [
+        next_id, fecha_str, hora_str, clienta, profesional,
+        servicio, float(monto), float(comision_andrea), float(neto_duena),
+        medio_pago, estado
+    ]
+    sh.values_append("'turnos'!A:K", params={"valueInputOption": "USER_ENTERED"}, body={"values": [nueva_fila]})
+    st.session_state["cache_turnos"].append(dict(zip(TURNOS_HEADERS, nueva_fila)))
+    _leer_tabla_raw.clear()
 
 
 def actualizar_turno_estado(turno_id, nuevo_estado, comision_andrea, neto_duena):
     sh = get_spreadsheet()
-    ws = _get_ws(sh, "turnos", TURNOS_HEADERS, crear_si_falta=True)
-    rows = ws.get_all_values()
-    for idx, r in enumerate(rows[1:], start=2):
+    vals = sh.values_get("'turnos'!A:A").get("values", [])
+    for idx, r in enumerate(vals[1:], start=2):
         if len(r) >= 1 and str(r[0]).strip() == str(turno_id):
-            ws.update_cell(idx, 8, float(comision_andrea))
-            ws.update_cell(idx, 9, float(neto_duena))
-            ws.update_cell(idx, 11, nuevo_estado)
-            _leer_records_cacheados.clear()
+            sh.values_update(
+                f"'turnos'!H{idx}:K{idx}",
+                params={"valueInputOption": "USER_ENTERED"},
+                body={"values": [[float(comision_andrea), float(neto_duena), None, nuevo_estado]]}
+            )
+            for item in st.session_state.get("cache_turnos", []):
+                if str(item.get("id")) == str(turno_id):
+                    item["comision_andrea"] = float(comision_andrea)
+                    item["neto_duena"] = float(neto_duena)
+                    item["estado"] = nuevo_estado
+            _leer_tabla_raw.clear()
             return
 
 
 def borrar_turno(turno_id):
     sh = get_spreadsheet()
-    ws = _get_ws(sh, "turnos", TURNOS_HEADERS, crear_si_falta=True)
-    rows = ws.get_all_values()
-    for idx, r in enumerate(rows[1:], start=2):
+    sheet_ids = _get_sheet_ids(_sheet_key())
+    turnos_gid = sheet_ids.get("turnos")
+    vals = sh.values_get("'turnos'!A:A").get("values", [])
+    for idx, r in enumerate(vals[1:], start=2):
         if len(r) >= 1 and str(r[0]).strip() == str(turno_id):
-            ws.delete_rows(idx)
-            _leer_records_cacheados.clear()
+            if turnos_gid is not None:
+                sh.batch_update({
+                    "requests": [{
+                        "deleteDimension": {
+                            "range": {
+                                "sheetId": turnos_gid,
+                                "dimension": "ROWS",
+                                "startIndex": idx - 1,
+                                "endIndex": idx
+                            }
+                        }
+                    }]
+                })
+            else:
+                sh.worksheet("turnos").delete_rows(idx)
+            st.session_state["cache_turnos"] = [
+                item for item in st.session_state.get("cache_turnos", [])
+                if str(item.get("id")) != str(turno_id)
+            ]
+            _leer_tabla_raw.clear()
             return
 
 
 def upsert_servicio(nombre, categoria, precio):
     sh = get_spreadsheet()
-    ws = _get_ws(sh, "servicios", SERVICIOS_HEADERS, crear_si_falta=True)
     df = load_servicios()
-    rows = ws.get_all_values()
+    vals = sh.values_get("'servicios'!A:D").get("values", [])
     nombre_clean = nombre.strip()
-    for idx, r in enumerate(rows[1:], start=2):
+    for idx, r in enumerate(vals[1:], start=2):
         if len(r) >= 2 and str(r[1]).strip().lower() == nombre_clean.lower():
-            ws.update_cell(idx, 3, categoria)
-            ws.update_cell(idx, 4, float(precio))
-            _leer_records_cacheados.clear()
+            sh.values_update(
+                f"'servicios'!C{idx}:D{idx}",
+                params={"valueInputOption": "USER_ENTERED"},
+                body={"values": [[categoria, float(precio)]]}
+            )
+            st.session_state.pop("cache_servicios", None)
+            _leer_tabla_raw.clear()
             return
     next_id = int(df["id"].max()) + 1 if not df.empty else 1
-    ws.append_row([next_id, nombre_clean, categoria, float(precio)], value_input_option="USER_ENTERED")
-    _leer_records_cacheados.clear()
+    sh.values_append(
+        "'servicios'!A:D",
+        params={"valueInputOption": "USER_ENTERED"},
+        body={"values": [[next_id, nombre_clean, categoria, float(precio)]]}
+    )
+    st.session_state.pop("cache_servicios", None)
+    _leer_tabla_raw.clear()
 
 
 def calcular_reparto(profesional, monto, estado, pct_andrea):
